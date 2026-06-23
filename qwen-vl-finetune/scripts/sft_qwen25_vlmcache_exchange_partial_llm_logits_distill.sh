@@ -1,0 +1,112 @@
+#!/bin/bash
+
+# Qwen2.5-VL-3B + VLMCache/read_only 的高效补偿训练。
+# 目标：不依赖 halo 大范围重算；用 exchange + LLM 局部层微调，让 split-ViT/bg-first
+# student 贴近 native teacher 的 logits。
+
+set -euo pipefail
+
+timestamp=$(date +%Y%m%d_%H%M%S)
+
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-"4"}
+export NPROC_PER_NODE=${NPROC_PER_NODE:-1}
+export DATASETS=pope_teacher
+export METHOD_TYPE=vlmcache
+
+# halo=0 才对应真正有 ViT 加速潜力的 read_only worst-case 路径。
+export VLMCACHE_HALO_RADIUS=${VLMCACHE_HALO_RADIUS:-0}
+export MASK_WINDOWS_GRANULARITY_SIZE=${MASK_WINDOWS_GRANULARITY_SIZE:-4}
+
+export VLMCACHE_EXCHANGE_ENABLED=${VLMCACHE_EXCHANGE_ENABLED:-True}
+export VLMCACHE_EXCHANGE_NUM_HEADS=${VLMCACHE_EXCHANGE_NUM_HEADS:-16}
+export VLMCACHE_EXCHANGE_DROPOUT=${VLMCACHE_EXCHANGE_DROPOUT:-0.0}
+export VLMCACHE_EXCHANGE_MAX_BG_TOKENS=${VLMCACHE_EXCHANGE_MAX_BG_TOKENS:-0}
+export VLMCACHE_EXCHANGE_INIT_SOURCE=${VLMCACHE_EXCHANGE_INIT_SOURCE:-random}
+if [[ -z "${VLMCACHE_EXCHANGE_GATE_INIT+x}" ]]; then
+    if [[ "${VLMCACHE_EXCHANGE_INIT_SOURCE}" == "random" || "${VLMCACHE_EXCHANGE_INIT_SOURCE}" == "none" ]]; then
+        export VLMCACHE_EXCHANGE_GATE_INIT=1.0
+    else
+        export VLMCACHE_EXCHANGE_GATE_INIT=0.1
+    fi
+else
+    export VLMCACHE_EXCHANGE_GATE_INIT
+fi
+if [[ -z "${VLMCACHE_EXCHANGE_ZERO_INIT_OUTPUT+x}" ]]; then
+    if [[ "${VLMCACHE_EXCHANGE_INIT_SOURCE}" == "random" || "${VLMCACHE_EXCHANGE_INIT_SOURCE}" == "none" ]]; then
+        export VLMCACHE_EXCHANGE_ZERO_INIT_OUTPUT=True
+    else
+        export VLMCACHE_EXCHANGE_ZERO_INIT_OUTPUT=False
+    fi
+else
+    export VLMCACHE_EXCHANGE_ZERO_INIT_OUTPUT
+fi
+export VLMCACHE_VISUAL_REFINE_ENABLED=${VLMCACHE_VISUAL_REFINE_ENABLED:-False}
+export VLMCACHE_VISUAL_REFINE_GATE_INIT=${VLMCACHE_VISUAL_REFINE_GATE_INIT:-0.1}
+export VLMCACHE_VISUAL_REFINE_INIT_SOURCE=${VLMCACHE_VISUAL_REFINE_INIT_SOURCE:-last_block}
+
+export VLMCACHE_LOGITS_DISTILL_ENABLED=True
+export VLMCACHE_LOGITS_DISTILL_WEIGHT=${VLMCACHE_LOGITS_DISTILL_WEIGHT:-1.0}
+export VLMCACHE_LOGITS_DISTILL_TEMPERATURE=${VLMCACHE_LOGITS_DISTILL_TEMPERATURE:-1.0}
+export VLMCACHE_LOGITS_DISTILL_ONLY=${VLMCACHE_LOGITS_DISTILL_ONLY:-True}
+
+export TUNE_MM_VISION=False
+export TUNE_MM_MLP=False
+export TUNE_MM_LLM=False
+export TUNE_MM_LLM_LAYERS=${TUNE_MM_LLM_LAYERS-last:4}
+export TUNE_MM_LLM_LM_HEAD=${TUNE_MM_LLM_LM_HEAD:-False}
+export TUNE_MM_LLM_EMBED_TOKENS=${TUNE_MM_LLM_EMBED_TOKENS:-False}
+export TUNE_MM_LLM_NORM=${TUNE_MM_LLM_NORM:-True}
+export TUNE_VLMCACHE_EXCHANGE=${TUNE_VLMCACHE_EXCHANGE:-${VLMCACHE_EXCHANGE_ENABLED}}
+export TUNE_VLMCACHE_VISUAL_REFINE=${TUNE_VLMCACHE_VISUAL_REFINE:-${VLMCACHE_VISUAL_REFINE_ENABLED}}
+
+export BATCH_SIZE=${BATCH_SIZE:-1}
+export GRAD_ACCUM_STEPS=${GRAD_ACCUM_STEPS:-1}
+export LR=${LR:-1e-6}
+export MAX_STEPS=${MAX_STEPS:-100}
+
+export SAVE_STRATEGY=${SAVE_STRATEGY:-no}
+export SKIP_FINAL_SAVE=${SKIP_FINAL_SAVE:-True}
+export GRADIENT_CHECKPOINTING=${GRADIENT_CHECKPOINTING:-False}
+export DATALOADER_NUM_WORKERS=${DATALOADER_NUM_WORKERS:-0}
+if [[ -z "${DATALOADER_PERSISTENT_WORKERS+x}" ]]; then
+    if [[ "${DATALOADER_NUM_WORKERS}" == "0" ]]; then
+        export DATALOADER_PERSISTENT_WORKERS=False
+    else
+        export DATALOADER_PERSISTENT_WORKERS=True
+    fi
+else
+    export DATALOADER_PERSISTENT_WORKERS
+fi
+export WANDB_MODE=${WANDB_MODE:-offline}
+export WANDB_DIR=${WANDB_DIR:-/data/yinyuan/output_finetune/wandb}
+
+export TMPDIR=${TMPDIR:-/data/yinyuan/output_finetune/tmp}
+export YOLO_CONFIG_DIR=${YOLO_CONFIG_DIR:-/data/yinyuan/output_finetune/ultralytics_config}
+export ULTRALYTICS_CONFIG_DIR=${ULTRALYTICS_CONFIG_DIR:-/data/yinyuan/output_finetune/ultralytics_config}
+export MPLCONFIGDIR=${MPLCONFIGDIR:-/data/yinyuan/output_finetune/mpl_config}
+mkdir -p "${TMPDIR}" "${YOLO_CONFIG_DIR}" "${MPLCONFIGDIR}" "${WANDB_DIR}"
+
+# 默认使用 401-800 的非重叠 native teacher 数据，避免直接在前 400 条验证集上训练。
+export POPE_TEACHER_ANNOTATION=${POPE_TEACHER_ANNOTATION:-/data/yinyuan/output_finetune/teacher_data/pope_native_teacher_sft_401_800.json}
+export POPE_TEACHER_IMAGE_ROOT=${POPE_TEACHER_IMAGE_ROOT:-/home/zyy/autodl-tmp/playground/data/eval/pope/val2014}
+
+if [[ ! -f "${POPE_TEACHER_ANNOTATION}" ]]; then
+    echo "Missing POPE_TEACHER_ANNOTATION: ${POPE_TEACHER_ANNOTATION}" >&2
+    exit 1
+fi
+
+export RUN_NAME=${RUN_NAME:-qwen25-vlmcache-exchange-partialllm-logits-halo${VLMCACHE_HALO_RADIUS}-${MAX_STEPS}step}
+export OUTPUT_DIR=${OUTPUT_DIR:-/data/yinyuan/output_finetune/${RUN_NAME}_${timestamp}}
+export VLMCACHE_SAVE_TRAINABLE_DELTA=${VLMCACHE_SAVE_TRAINABLE_DELTA:-True}
+if [[ "${VLMCACHE_SAVE_TRAINABLE_DELTA}" == "True" ]]; then
+    export VLMCACHE_TRAINABLE_DELTA_SAVE_PATH=${VLMCACHE_TRAINABLE_DELTA_SAVE_PATH:-${OUTPUT_DIR}/trainable_delta.pt}
+    export VLMCACHE_TRAINABLE_DELTA_SAVE_STEPS=${VLMCACHE_TRAINABLE_DELTA_SAVE_STEPS:-}
+    export VLMCACHE_TRAINABLE_DELTA_SAVE_DIR=${VLMCACHE_TRAINABLE_DELTA_SAVE_DIR:-${OUTPUT_DIR}/trainable_delta_steps}
+else
+    export VLMCACHE_TRAINABLE_DELTA_SAVE_PATH=
+    export VLMCACHE_TRAINABLE_DELTA_SAVE_STEPS=
+    export VLMCACHE_TRAINABLE_DELTA_SAVE_DIR=
+fi
+
+cd "$(dirname "$0")/.."
+exec bash scripts/sft.sh

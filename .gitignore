@@ -1,0 +1,45 @@
+# python generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+*.tsv
+
+# venv
+.venv
+
+/evaluation/mmmu/fineGym/extracted_frames/
+/evaluation/mmmu/v1_video/
+
+*.jsonl
+*.json
+!/qwen-vl-finetune/scripts/zero3_vlmcache.json
+*.log
+*.out
+*.pt
+*.index
+
+# evaluation/runtime artifacts
+/faiss/
+/segment/
+/evaluation/mmmu/segment/
+/evaluation/mmmu/vlmcache_runs/
+/evaluation/mmmu/**/logs/
+/evaluation/mmmu/*_sh/*.txt
+/evaluation/mmmu/*_sh/nohup.out
+/evaluation/mmmu/pope_sh/
+/evaluation/mmmu/finegym_sh/
+/evaluation/mmmu/android_sh/
+/evaluation/android_control/logs*/
+/evaluation/finegym/logs/
+
+# historical experiment notes / generated figures
+/artifact/verification_logs/
+/879_VlmCache_MobiSys2026.pdf
+/figure/
+/MMMU/
+/images/MMMU/
+/MMMU_DEV_VAL.tsv
+/.vscode/evaluation/

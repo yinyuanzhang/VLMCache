@@ -1,0 +1,67 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "VLMCache: POPE Qwen2.5 Native Dry Run",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/evaluation/mmmu/run_inference.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": false,
+            "args": [
+                "--dataset", "pope",
+                "--model", "qwen25",
+                "--method-type", "native",
+                "--cache-mode", "read_only",
+                "--limit", "100",
+                "--dry-run"
+            ],
+            "env": {
+                "CUDA_VISIBLE_DEVICES": "0"
+            }
+        },
+        {
+            "name": "VLMCache: POPE Qwen2.5 read_only Dry Run",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/evaluation/mmmu/run_inference.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": false,
+            "args": [
+                "--dataset", "pope",
+                "--model", "qwen25",
+                "--method-type", "vlmcache",
+                "--cache-mode", "read_only",
+                "--limit", "100",
+                "--dry-run"
+            ],
+            "env": {
+                "CUDA_VISIBLE_DEVICES": "0"
+            }
+        },
+        {
+            "name": "VLMCache: AndroidControl write_then_read Dry Run",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/evaluation/mmmu/run_inference.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": false,
+            "args": [
+                "--dataset", "android_control",
+                "--model", "qwen25",
+                "--method-type", "vlmcache",
+                "--pipeline", "write_then_read",
+                "--thresholds", "0.03", "0.05",
+                "--is-flexible-route",
+                "--limit", "100",
+                "--dry-run"
+            ],
+            "env": {
+                "CUDA_VISIBLE_DEVICES": "0"
+            }
+        }
+    ]
+}
